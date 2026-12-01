@@ -8,6 +8,7 @@ import (
 
 	"github.com/microsoft/TypeScript/tsc/shim/core"
 	"github.com/microsoft/TypeScript/tsc/shim/tspath"
+	"github.com/microsoft/TypeScript/tsc/shim/vfs"
 	"github.com/web-infra-dev/rslint/internal/plugins/node/nodeutil"
 	"github.com/web-infra-dev/rslint/internal/program"
 	"github.com/web-infra-dev/rslint/internal/rule"
@@ -336,37 +337,138 @@ func (compiled *ModuleSettings) IsExternalPathFromPackage(packagePath, resolvedP
 // IsExternalModuleInFolder retains external classification for installed
 // packages whose symlink target resolves outside an external-module folder.
 // The caller first checks the resolved path and the written module-name shape.
-func (compiled *ModuleSettings) IsExternalModuleInFolder(sourceProgram *program.Program, packagePath, specifier string) bool {
-	if compiled == nil || sourceProgram == nil || sourceProgram.FS() == nil || packagePath == "" {
+func (compiled *ModuleSettings) IsExternalModuleInFolder(sourceProgram *program.Program, packagePath, specifier, resolvedPath string) bool {
+	if compiled == nil || sourceProgram == nil || sourceProgram.FS() == nil ||
+		packagePath == "" || specifier == "" || resolvedPath == "" {
+		return false
+	}
+	normalizedPackagePath := stripTrailingSeparator(tspath.NormalizePath(packagePath))
+	normalizedResolvedPath := stripTrailingSeparator(tspath.NormalizePath(resolvedPath))
+	if tspath.GetEncodedRootLength(normalizedPackagePath) == 0 || tspath.GetEncodedRootLength(normalizedResolvedPath) == 0 {
 		return false
 	}
 	base := baseModuleName(specifier)
-	// Every subpath of one installed package has the same answer. Share this
-	// filesystem lookup across files, scoped to the immutable Program generation.
-	return program.Cached(sourceProgram, externalModuleKey{compiled.key, packagePath, base}, func() bool {
-		fs := sourceProgram.FS()
-		exists := func(directory string) bool {
+	if !isValidPackageDirectoryName(base) {
+		return false
+	}
+	fs := sourceProgram.FS()
+	compareOptions := tspath.ComparePathsOptions{UseCaseSensitiveFileNames: fs.UseCaseSensitiveFileNames()}
+	// Every subpath of one installed package shares the same candidate target
+	// directories. Share this filesystem lookup across files, scoped to the
+	// immutable Program generation.
+	entry := program.Cached(sourceProgram, externalModuleKey{compiled.key, normalizedPackagePath, base}, func() externalModuleTargets {
+		var result externalModuleTargets
+		check := func(directory string) {
 			candidate := tspath.ResolvePath(directory, base)
-			return fs.DirectoryExists(candidate) || fs.FileExists(candidate)
+			if !fs.DirectoryExists(candidate) && !fs.FileExists(candidate) {
+				return
+			}
+			if result.realPackage == "" {
+				result.realPackage = canonicalPath(fs, normalizedPackagePath)
+			}
+			target := canonicalPath(fs, candidate)
+			// A symlink back to the importing package itself (e.g. a pnpm
+			// self-link or workspace root link) is a self-reference, not an
+			// external dependency.
+			if tspath.ComparePaths(target, result.realPackage, compareOptions) == 0 {
+				return
+			}
+			result.hasExternal = true
+			if tspath.ContainsPath(result.realPackage, target, compareOptions) && !slices.Contains(result.packageTargets, target) {
+				result.packageTargets = append(result.packageTargets, target)
+			}
 		}
 		for _, folder := range compiled.externalFolders {
 			if tspath.IsRootedDiskPath(folder) {
-				if exists(folder) {
-					return true
-				}
+				check(folder)
 				continue
 			}
-			if _, found := tspath.ForEachAncestorDirectory(packagePath, func(directory string) (bool, bool) {
-				return true, exists(tspath.ResolvePath(directory, folder))
-			}); found {
-				return true
-			}
+			tspath.ForEachAncestorDirectory(normalizedPackagePath, func(directory string) (struct{}, bool) {
+				check(tspath.ResolvePath(directory, folder))
+				return struct{}{}, false
+			})
 		}
-		return false
+		return result
 	})
+	if !entry.hasExternal {
+		return false
+	}
+	realResolved := canonicalResolvedPath(fs, normalizedResolvedPath)
+	if !tspath.ContainsPath(entry.realPackage, realResolved, compareOptions) {
+		return true
+	}
+	for _, target := range entry.packageTargets {
+		if tspath.ContainsPath(target, realResolved, compareOptions) {
+			return true
+		}
+	}
+	return false
 }
 
 type externalModuleKey struct{ settings, packagePath, base string }
+
+type externalModuleTargets struct {
+	realPackage    string
+	hasExternal    bool
+	packageTargets []string
+}
+
+func isValidPackageDirectoryName(base string) bool {
+	if base == "" || strings.ContainsRune(base, '\\') || tspath.GetRootLength(base) != 0 {
+		return false
+	}
+	for segment := range strings.SplitSeq(base, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func stripTrailingSeparator(path string) string {
+	if len(path) > tspath.GetRootLength(path) {
+		return tspath.RemoveTrailingDirectorySeparators(path)
+	}
+	return path
+}
+
+func canonicalPath(fs vfs.FS, path string) string {
+	normalized := stripTrailingSeparator(tspath.NormalizePath(path))
+	if normalized == "" || tspath.GetEncodedRootLength(normalized) == 0 {
+		return normalized
+	}
+	if realPath := fs.Realpath(normalized); realPath != "" {
+		return stripTrailingSeparator(tspath.NormalizePath(realPath))
+	}
+	return normalized
+}
+
+func canonicalResolvedPath(fs vfs.FS, path string) string {
+	canonical := canonicalPath(fs, path)
+	if canonical == "" || tspath.GetEncodedRootLength(canonical) == 0 {
+		return canonical
+	}
+	// An unsaved OverlayVFS file (not yet on disk) causes Realpath to leave
+	// symlinked ancestors unresolved. Resolve the nearest existing physical
+	// parent directory and reattach the remaining suffix verbatim.
+	for dir := tspath.GetDirectoryPath(canonical); ; dir = tspath.GetDirectoryPath(dir) {
+		if info := fs.Stat(dir); info != nil && info.IsDir() {
+			canonicalDir := canonicalPath(fs, dir)
+			if canonicalDir == dir {
+				return canonical
+			}
+			suffix := strings.TrimPrefix(canonical[len(dir):], "/")
+			if suffix == "" {
+				return canonicalDir
+			}
+			return tspath.EnsureTrailingDirectorySeparator(canonicalDir) + suffix
+		}
+		parent := tspath.GetDirectoryPath(dir)
+		if parent == dir {
+			return canonical
+		}
+	}
+}
 
 // externalModuleFolders returns eslint-plugin-import's configured external
 // module folders. The default applies only when the setting is absent or not

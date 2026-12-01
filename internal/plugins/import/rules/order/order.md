@@ -192,7 +192,7 @@ together. Only meaningful with `"always-and-inside-groups"` newline modes.
 | --- | --- |
 | `import/internal-regex` | Specifier matching this regex classifies as `internal`. |
 | `import/core-modules` | Extra names treated as `builtin`. |
-| `import/external-module-folders` | Paths under these folders classify as `external` (default `["node_modules"]`), including hoisted dependencies and installed symbolic links. Other resolved paths, including aliases to sibling workspace packages, classify as `internal`. An explicit `[]` disables the folder check; `""` denotes the package root. |
+| `import/external-module-folders` | Paths under these folders classify as `external` (default `["node_modules"]`), including hoisted dependencies and installed symbolic links to other packages. Self-references to the importing package and other resolved paths, including aliases to sibling workspace packages, classify as `internal`. An explicit `[]` disables the folder check; `""` denotes the package root. |
 
 Exact Node.js builtin specifiers take precedence over TypeScript filesystem
 resolution. Non-exact builtin subpath specifiers and names from

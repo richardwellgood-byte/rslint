@@ -754,3 +754,82 @@ func TestOrderWorkspacePackages(t *testing.T) {
 		})
 	}
 }
+
+func TestOrderSelfReferenceSymlink(t *testing.T) {
+	const fixture = "testdata/self_reference.txtar"
+	data, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	archive, err := txtarfs.Parse(fixture, []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		linkDir   string
+		linkName  string
+		targetRel string
+	}{
+		{
+			name:      "package local self-link",
+			linkDir:   filepath.Join("packages", "self", "node_modules", "@repro"),
+			linkName:  "self",
+			targetRel: filepath.Join("..", ".."),
+		},
+		{
+			name:      "workspace root self-link",
+			linkDir:   filepath.Join("node_modules", "@repro"),
+			linkName:  "self",
+			targetRel: filepath.Join("..", "..", "packages", "self"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := archive.Materialize(t, "")
+			linkParent := filepath.Join(root, tc.linkDir)
+			if err := os.MkdirAll(linkParent, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.targetRel, filepath.Join(linkParent, tc.linkName)); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+				t.Fatal(err)
+			}
+			directory := tspath.NormalizePath(filepath.Join(root, "packages", "self"))
+			fs := bundled.WrapFS(osvfs.FS())
+			host := utils.CreateCompilerHost(directory, fs)
+			program, err := utils.CreateProgram(true, fs, directory, "tsconfig.json", host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := program.GetSourceFile(tspath.ResolvePath(directory, "src/main.ts"))
+			if source == nil {
+				t.Fatal("missing src/main.ts")
+			}
+			options := []any{map[string]any{
+				"groups": []any{
+					"builtin",
+					"external",
+					[]any{"internal", "parent", "sibling", "index"},
+					"unknown",
+				},
+				"newlines-between": "always",
+			}}
+			diagnostics := lintOrderWithDemand(program, source, rule.EditDemandAll, options)
+			if len(diagnostics) != 1 || diagnostics[0].Message.Description != "There should be at least one empty line between import groups" {
+				t.Fatalf("unexpected diagnostics: %+v", diagnostics)
+			}
+			fixes := diagnostics[0].Fixes()
+			want := "import { dep } from 'external-dep';\n\nimport { value } from '@repro/self';\nimport { local } from 'shadowed';\n\nexport const result = { dep, value, local };\n"
+			if len(fixes) != 1 {
+				t.Fatalf("unexpected fix count: %#v", fixes)
+			}
+			got := source.Text()[:fixes[0].Range.Pos()] + fixes[0].Text + source.Text()[fixes[0].Range.End():]
+			if got != want {
+				t.Fatalf("unexpected fixed text:\ngot:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}

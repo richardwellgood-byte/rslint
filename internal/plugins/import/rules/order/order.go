@@ -611,7 +611,7 @@ func (classifier *importClassifier) classify(name string, specifier *ast.Node) s
 	}
 	if resolvedPath != "" {
 		if sourceProgram := classifier.ctx.Program(); sourceProgram != nil && isExternalLookingName(name) &&
-			classifier.settings.IsExternalModuleInFolder(sourceProgram, packagePath, name) {
+			classifier.settings.IsExternalModuleInFolder(sourceProgram, packagePath, name, resolvedPath) {
 			return "external"
 		}
 		return "internal"

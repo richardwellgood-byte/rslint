@@ -1,0 +1,34 @@
+-- package.json --
+{"private": true}
+-- packages/self/package.json --
+{
+  "name": "@repro/self",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "types": "./src/index.ts"
+}
+-- packages/self/tsconfig.json --
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "paths": { "shadowed": ["./src/local.ts"] }
+  },
+  "include": ["src/**/*.ts"]
+}
+-- packages/self/src/index.ts --
+export const value = 1;
+-- packages/self/src/local.ts --
+export const local = 2;
+-- packages/self/src/main.ts --
+import { dep } from 'external-dep';
+import { value } from '@repro/self';
+import { local } from 'shadowed';
+
+export const result = { dep, value, local };
+-- node_modules/external-dep/index.d.ts --
+export declare const dep: number;
+-- node_modules/shadowed/index.d.ts --
+export declare const shadowed: number;
