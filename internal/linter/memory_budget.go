@@ -14,16 +14,17 @@ const (
 var hostMemoryLimitBytes = utils.EffectiveMemoryLimitBytes
 
 func effectiveSchedulingLimits(gomaxprocs int) (memBudget int, maxPrograms int) {
-	return computeProgramSchedulingLimits(hostMemoryLimitBytes(), gomaxprocs)
+	effectiveBytes, known := hostMemoryLimitBytes()
+	return computeProgramSchedulingLimits(effectiveBytes, known, gomaxprocs)
 }
 
 // computeProgramSchedulingLimits scales the resident Program memory budget and
 // active Program cap from effective physical/container memory and CPU count.
-func computeProgramSchedulingLimits(effectiveBytes uint64, gomaxprocs int) (memBudget int, maxPrograms int) {
+func computeProgramSchedulingLimits(effectiveBytes uint64, known bool, gomaxprocs int) (memBudget int, maxPrograms int) {
 	cpuCap := max(1, gomaxprocs)
 	maxProgs := min(cpuCap, maxAdmittedPrograms)
 	switch {
-	case effectiveBytes == 0:
+	case !known:
 		return defaultProgramMemoryBudget, maxProgs
 	case effectiveBytes <= 4*gib:
 		return constrainedProgramMemoryBudget, min(cpuCap, constrainedMaxAdmittedPrograms)

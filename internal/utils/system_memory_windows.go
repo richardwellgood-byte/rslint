@@ -1,5 +1,7 @@
 //go:build windows
 
+// cspell:ignore JOBOBJECT unconvert
+
 package utils
 
 import (
@@ -25,7 +27,7 @@ var (
 	procGlobalMemoryStatusEx = modKernel32.NewProc("GlobalMemoryStatusEx")
 )
 
-func platformMemoryLimitBytes() (uint64, bool) {
+func hostPhysicalMemoryBytes() (uint64, bool) {
 	var status memoryStatusEx
 	status.length = uint32(unsafe.Sizeof(status))
 	r1, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))
@@ -33,4 +35,24 @@ func platformMemoryLimitBytes() (uint64, bool) {
 		return 0, false
 	}
 	return status.totalPhys, true
+}
+
+func platformDynamicMemoryLimitBytes() (uint64, bool) {
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	err := windows.QueryInformationJobObject(
+		0,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+		nil,
+	)
+	if err != nil {
+		return 0, false
+	}
+	//nolint:unconvert // ProcessMemoryLimit and JobMemoryLimit are uintptr across architectures.
+	return parseWindowsJobMemoryLimit(
+		info.BasicLimitInformation.LimitFlags,
+		uint64(info.ProcessMemoryLimit),
+		uint64(info.JobMemoryLimit),
+	)
 }

@@ -1,6 +1,6 @@
 //go:build linux
 
-// cspell:ignore Totalram cgroup
+// cspell:ignore Totalram cgroup mountinfo unconvert
 
 package utils
 
@@ -10,17 +10,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func platformMemoryLimitBytes() (uint64, bool) {
-	var limit uint64
+func hostPhysicalMemoryBytes() (uint64, bool) {
 	var info unix.Sysinfo_t
-	if err := unix.Sysinfo(&info); err == nil && info.Totalram > 0 {
-		limit = uint64(info.Totalram) * max(1, uint64(info.Unit))
+	if err := unix.Sysinfo(&info); err != nil || info.Totalram == 0 {
+		return 0, false
 	}
+	//nolint:unconvert // Totalram and Unit are uint32 on 32-bit Linux architectures.
+	return uint64(info.Totalram) * max(1, uint64(info.Unit)), true
+}
+
+func platformDynamicMemoryLimitBytes() (uint64, bool) {
+	mountinfo, _ := os.ReadFile("/proc/self/mountinfo")
 	procCgroup, _ := os.ReadFile("/proc/self/cgroup")
-	if cgLimit, ok := parseCgroupMemoryLimit(string(procCgroup), os.ReadFile); ok && cgLimit > 0 {
-		if limit == 0 || cgLimit < limit {
-			limit = cgLimit
-		}
-	}
-	return limit, limit > 0
+	return parseCgroupMemoryLimit(string(mountinfo), string(procCgroup), os.ReadFile)
 }

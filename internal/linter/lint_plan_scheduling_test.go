@@ -1782,49 +1782,150 @@ func BenchmarkWeightedProgramAdmissionSlotsFull(b *testing.B) {
 func pinStandardTestMemoryBudget(t *testing.T) {
 	t.Helper()
 	prev := hostMemoryLimitBytes
-	hostMemoryLimitBytes = func() uint64 { return 8 << 30 }
+	hostMemoryLimitBytes = func() (uint64, bool) { return 8 << 30, true }
 	t.Cleanup(func() { hostMemoryLimitBytes = prev })
 }
 
 func TestComputeProgramSchedulingLimits(t *testing.T) {
 	cases := []struct {
 		bytes       uint64
+		known       bool
 		procs       int
 		wantBudget  int
 		wantMaxProg int
 	}{
-		{0, 1, defaultProgramMemoryBudget, 1},
-		{0, 8, defaultProgramMemoryBudget, 4},
-		{1 * gib, 8, 1200, 2},
-		{2 * gib, 1, 1200, 1},
-		{4 * gib, 8, 1200, 2},
-		{4*gib + 1, 8, defaultProgramMemoryBudget, 4},
-		{6 * gib, 3, defaultProgramMemoryBudget, 3},
-		{8 * gib, 8, defaultProgramMemoryBudget, 4},
-		{12 * gib, 8, 2125, 4},
-		{16 * gib, 12, 2600, 4},
-		{24 * gib, 12, 2850, 4},
-		{32 * gib, 16, 3100, 4},
-		{48 * gib, 18, 3600, 4},
-		{64 * gib, 18, 3600, 4},
-		{math.MaxUint64, 18, 3600, 4},
+		{0, false, 1, defaultProgramMemoryBudget, 1},
+		{0, false, 8, defaultProgramMemoryBudget, 4},
+		{0, true, 8, 1200, 2},
+		{1 * gib, true, 8, 1200, 2},
+		{2 * gib, true, 1, 1200, 1},
+		{4 * gib, true, 8, 1200, 2},
+		{4*gib + 1, true, 8, defaultProgramMemoryBudget, 4},
+		{6 * gib, true, 3, defaultProgramMemoryBudget, 3},
+		{8 * gib, true, 8, defaultProgramMemoryBudget, 4},
+		{12 * gib, true, 8, 2125, 4},
+		{16 * gib, true, 12, 2600, 4},
+		{24 * gib, true, 12, 2850, 4},
+		{32 * gib, true, 16, 3100, 4},
+		{48 * gib, true, 18, 3600, 4},
+		{64 * gib, true, 18, 3600, 4},
+		{math.MaxUint64, true, 18, 3600, 4},
 	}
 	for _, tc := range cases {
-		gotBudget, gotProg := computeProgramSchedulingLimits(tc.bytes, tc.procs)
+		gotBudget, gotProg := computeProgramSchedulingLimits(tc.bytes, tc.known, tc.procs)
 		if gotBudget != tc.wantBudget || gotProg != tc.wantMaxProg {
-			t.Errorf("computeProgramSchedulingLimits(%d, procs=%d) = (%d, %d), want (%d, %d)",
-				tc.bytes, tc.procs, gotBudget, gotProg, tc.wantBudget, tc.wantMaxProg)
+			t.Errorf("computeProgramSchedulingLimits(%d, known=%v, procs=%d) = (%d, %d), want (%d, %d)",
+				tc.bytes, tc.known, tc.procs, gotBudget, gotProg, tc.wantBudget, tc.wantMaxProg)
+		}
+	}
+}
+
+func TestConstrainedMemoryLimitCapsConcurrentProgramsAtTwo(t *testing.T) {
+	prevLimit := hostMemoryLimitBytes
+	hostMemoryLimitBytes = func() (uint64, bool) { return 2 * gib, true }
+	t.Cleanup(func() { hostMemoryLimitBytes = prevLimit })
+
+	prevProcs := runtime.GOMAXPROCS(8)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prevProcs) })
+
+	twoAdmitted := make(chan struct{})
+	markTwo := sync.OnceFunc(func() { close(twoAdmitted) })
+	releaseFirstWave := make(chan struct{})
+	unblockFirstWave := sync.OnceFunc(func() { close(releaseFirstWave) })
+	thirdEntered := make(chan struct{}, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		unblockFirstWave()
+		joinProgramAdmissionTestWorker(t, finished)
+	})
+
+	var active atomic.Int32
+	var peak atomic.Int32
+	var completed atomic.Int32
+	loads := make([]GenerationLoad, 4)
+	for i := range loads {
+		idx := i
+		loads[i] = GenerationLoad{
+			TargetCount:   1,
+			RootFileCount: 10,
+			CheckerCount:  1,
+			Acquire: func(context.Context) (Generation, ReleaseFunc, error) {
+				cur := active.Add(1)
+				for {
+					prev := peak.Load()
+					if cur <= prev || peak.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				if cur == 2 {
+					markTwo()
+				}
+				if idx >= 2 {
+					select {
+					case thirdEntered <- struct{}{}:
+					default:
+					}
+				}
+				cp, paths := createTestProgramWithFilesAndCompilerOptions(
+					t,
+					map[string]string{"index.ts": "export const x = 1;"},
+					`{"noLib":true}`,
+				)
+				return Generation{
+					Native: NativeGeneration{
+						Programs:         wrapTestPrograms(cp),
+						TargetsByProgram: [][]string{{paths["index.ts"]}},
+						RulesForFile: func(*ast.SourceFile) []rule.ConfiguredRule {
+							return []rule.ConfiguredRule{{
+								Name: "native/hold",
+								Run: func(rule.RuleContext) rule.RuleListeners {
+									<-releaseFirstWave
+									completed.Add(1)
+									return nil
+								},
+							}}
+						},
+					},
+					Target: TargetProjection{
+						ReadText: func(_ string, source ast.SourceFileLike) (string, error) { return source.Text(), nil },
+					},
+				}, func() { active.Add(-1) }, nil
+			},
 		}
 	}
 
-	prev := hostMemoryLimitBytes
-	t.Cleanup(func() { hostMemoryLimitBytes = prev })
-	hostMemoryLimitBytes = func() uint64 { return 2 * gib }
-	if gotB, gotP := effectiveSchedulingLimits(8); gotB != 1200 || gotP != 2 {
-		t.Fatalf("effectiveSchedulingLimits(2 GiB, 8) = (%d, %d), want (1200, 2)", gotB, gotP)
+	done := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		_, err := RunPipeline(
+			context.Background(),
+			NewLintRequest(
+				pipelinePlanProvider{plan: GenerationPlan{Loads: loads}},
+				ObservationPolicy{ProgramExecution: ProgramComplete},
+				nil,
+			),
+		)
+		done <- err
+	}()
+
+	select {
+	case <-twoAdmitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not admit 2 Programs concurrently under 2 GiB limit")
 	}
-	hostMemoryLimitBytes = func() uint64 { return 32 * gib }
-	if gotB, gotP := effectiveSchedulingLimits(12); gotB != 3100 || gotP != 4 {
-		t.Fatalf("effectiveSchedulingLimits(32 GiB, 12) = (%d, %d), want (3100, 4)", gotB, gotP)
+	select {
+	case <-thirdEntered:
+		t.Fatal("admitted a 3rd concurrent Program under 2 GiB constrained limit")
+	case <-time.After(30 * time.Millisecond):
+	}
+	unblockFirstWave()
+	if err := <-done; err != nil {
+		t.Fatalf("RunPipeline: %v", err)
+	}
+	if got := completed.Load(); got != 4 {
+		t.Fatalf("completed Programs = %d, want 4", got)
+	}
+	if got := peak.Load(); got != 2 {
+		t.Fatalf("peak concurrent Programs under 2 GiB limit = %d, want 2", got)
 	}
 }

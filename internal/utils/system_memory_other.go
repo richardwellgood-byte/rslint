@@ -2,6 +2,10 @@
 
 package utils
 
-func platformMemoryLimitBytes() (uint64, bool) {
+func hostPhysicalMemoryBytes() (uint64, bool) {
+	return 0, false
+}
+
+func platformDynamicMemoryLimitBytes() (uint64, bool) {
 	return 0, false
 }
