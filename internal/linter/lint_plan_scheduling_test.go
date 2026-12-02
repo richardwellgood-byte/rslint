@@ -1472,6 +1472,7 @@ func TestWeightedProgramAdmissionRespectsMemoryBudgetAndCloseLifetime(t *testing
 }
 
 func TestRunLinterCapsConcurrentProgramsBelowHighGOMAXPROCS(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	previousProcs := runtime.GOMAXPROCS(12)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
 	const programCount = maxAdmittedPrograms + 3
@@ -1538,6 +1539,7 @@ func (f countingRealpathFS) Realpath(path string) string {
 }
 
 func TestLoadedProgramWeightCountsTransitiveSourceFiles(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	previousProcs := runtime.GOMAXPROCS(8)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
 
@@ -1774,5 +1776,55 @@ func BenchmarkWeightedProgramAdmissionSlotsFull(b *testing.B) {
 		if _, _, ok := admission.selectNextLocked(&pending); ok {
 			b.Fatal("unexpected admission while slots full")
 		}
+	}
+}
+
+func pinStandardTestMemoryBudget(t *testing.T) {
+	t.Helper()
+	prev := hostMemoryLimitBytes
+	hostMemoryLimitBytes = func() uint64 { return 8 << 30 }
+	t.Cleanup(func() { hostMemoryLimitBytes = prev })
+}
+
+func TestComputeProgramSchedulingLimits(t *testing.T) {
+	cases := []struct {
+		bytes       uint64
+		procs       int
+		wantBudget  int
+		wantMaxProg int
+	}{
+		{0, 1, defaultProgramMemoryBudget, 1},
+		{0, 8, defaultProgramMemoryBudget, 4},
+		{1 * gib, 8, 1200, 2},
+		{2 * gib, 1, 1200, 1},
+		{4 * gib, 8, 1200, 2},
+		{4*gib + 1, 8, defaultProgramMemoryBudget, 4},
+		{6 * gib, 3, defaultProgramMemoryBudget, 3},
+		{8 * gib, 8, defaultProgramMemoryBudget, 4},
+		{12 * gib, 8, 2125, 4},
+		{16 * gib, 12, 2600, 4},
+		{24 * gib, 12, 2850, 4},
+		{32 * gib, 16, 3100, 4},
+		{48 * gib, 18, 3600, 4},
+		{64 * gib, 18, 3600, 4},
+		{math.MaxUint64, 18, 3600, 4},
+	}
+	for _, tc := range cases {
+		gotBudget, gotProg := computeProgramSchedulingLimits(tc.bytes, tc.procs)
+		if gotBudget != tc.wantBudget || gotProg != tc.wantMaxProg {
+			t.Errorf("computeProgramSchedulingLimits(%d, procs=%d) = (%d, %d), want (%d, %d)",
+				tc.bytes, tc.procs, gotBudget, gotProg, tc.wantBudget, tc.wantMaxProg)
+		}
+	}
+
+	prev := hostMemoryLimitBytes
+	t.Cleanup(func() { hostMemoryLimitBytes = prev })
+	hostMemoryLimitBytes = func() uint64 { return 2 * gib }
+	if gotB, gotP := effectiveSchedulingLimits(8); gotB != 1200 || gotP != 2 {
+		t.Fatalf("effectiveSchedulingLimits(2 GiB, 8) = (%d, %d), want (1200, 2)", gotB, gotP)
+	}
+	hostMemoryLimitBytes = func() uint64 { return 32 * gib }
+	if gotB, gotP := effectiveSchedulingLimits(12); gotB != 3100 || gotP != 4 {
+		t.Fatalf("effectiveSchedulingLimits(32 GiB, 12) = (%d, %d), want (3100, 4)", gotB, gotP)
 	}
 }

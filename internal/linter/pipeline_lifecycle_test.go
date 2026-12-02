@@ -871,6 +871,7 @@ func TestConcurrentPipelineCancelsAndJoinsPluginBeforeReleaseOnNativePanic(t *te
 }
 
 func TestPipelineAdmitsLoadingAndReclaimsBeforeNextLoad(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	t.Run("memory-budget-gates-acquisition", func(t *testing.T) {
 		previous := runtime.GOMAXPROCS(8)
 		t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
@@ -1277,6 +1278,7 @@ func TestPipelineLoadsPublishSyntaxBeforeNativeReports(t *testing.T) {
 }
 
 func TestPipelineSyntaxOnlyPluginDowngradesAndReclaimsProgramBeforePluginCompletes(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	previous := runtime.GOMAXPROCS(8)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 
@@ -1441,6 +1443,7 @@ func createInMemoryCompilerProgram(
 }
 
 func TestPipelineTypedPluginDowngradesShardsWhileKeepingProgramAndMemoryBudget(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	previous := runtime.GOMAXPROCS(4)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 
@@ -1598,6 +1601,7 @@ func TestPipelineTypedPluginDowngradesShardsWhileKeepingProgramAndMemoryBudget(t
 }
 
 func TestPipelineStreamedSmallCheckerFreeBatchesPipelineConcurrently(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	t.Run("admits four 192-file batches before native lint under GOMAXPROCS=4", func(t *testing.T) {
 		previous := runtime.GOMAXPROCS(4)
 		t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
@@ -1819,6 +1823,7 @@ func TestPipelineStreamedSmallCheckerFreeBatchesPipelineConcurrently(t *testing.
 }
 
 func TestPipelineBidirectionalWeightReconciliationAndPrivateImports(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	t.Run("shrinks reservation when referenced files are not imported", func(t *testing.T) {
 		previous := runtime.GOMAXPROCS(8)
 		t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
@@ -2063,6 +2068,7 @@ func TestPipelineBidirectionalWeightReconciliationAndPrivateImports(t *testing.T
 }
 
 func TestPipelineTypedPluginReleasesComputeSlotAcrossSubprojects(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	previous := runtime.GOMAXPROCS(8)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 
@@ -2181,6 +2187,7 @@ func TestPipelineTypedPluginReleasesComputeSlotAcrossSubprojects(t *testing.T) {
 }
 
 func TestPipelineLiveSharedASTReferenceCounting(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	t.Run("discounts co-resident ParseCache ASTs and transfers base weight when first sharer closes", func(t *testing.T) {
 		previous := runtime.GOMAXPROCS(8)
 		t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
@@ -2584,6 +2591,7 @@ func TestSingleLoadProgressiveObservationDoesNotScanWholeProject(t *testing.T) {
 }
 
 func TestPipelineRetainedResultASTsPreserveFullUntypedWeightDuringSyntaxPlugin(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	t.Run("solo retained SourceFiles keep 800-unit untyped weight after native completion", func(t *testing.T) {
 		previous := runtime.GOMAXPROCS(8)
 		t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
@@ -3681,6 +3689,7 @@ func TestScheduledSyntaxPluginReclaimsProjectedASTsBeforeLastReply(t *testing.T)
 }
 
 func TestActiveSyntaxPluginRetainsRequestAndSyntaxSessionWeight(t *testing.T) {
+	pinStandardTestMemoryBudget(t)
 	t.Run("120 initial files with 119 completed retains exact 60-unit active plugin weight on same 1-file request", func(t *testing.T) {
 		previous := runtime.GOMAXPROCS(8)
 		t.Cleanup(func() { runtime.GOMAXPROCS(previous) })

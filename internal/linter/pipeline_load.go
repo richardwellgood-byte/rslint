@@ -212,7 +212,7 @@ func executeObservation(
 			run(i, nil)
 		}
 	} else {
-		maxPrograms := min(budget, maxAdmittedPrograms)
+		memBudget, maxPrograms := effectiveSchedulingLimits(budget)
 		maxBuilding := 0
 		if prepared == nil {
 			maxBuilding = min(maxPrograms, maxConcurrentProgramBuilds)
@@ -221,7 +221,7 @@ func executeObservation(
 			budget,
 			maxPrograms,
 			maxBuilding,
-			defaultProgramMemoryBudget,
+			memBudget,
 		).runWithThinRoots(estimates, weights, thinRoots, run)
 	}
 	result, err := mergeObservationUnits(results, index)
